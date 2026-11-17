@@ -110,6 +110,15 @@ const RESUME = process.env.DSH_AGY_RESUME !== '0'
  */
 const SESSION_REPAIRS = Number(process.env.DSH_AGY_SESSION_REPAIRS ?? 2)
 /**
+ * The host answering `session/prompt` like this means the session it names no
+ * longer exists: its worker was killed (host guard, OOM), the front restarted, or
+ * an idle sweep closed it. Prompting the same id again cannot succeed, and the
+ * conversation would otherwise keep it forever — ensureSession trusts a bound id
+ * and never re-handshakes — so every retry spends itself on a dead session. Treat
+ * it like a front exit for this one conversation: drop the id, rebuild next time.
+ */
+const SESSION_LOST = /session not found|unknown session|no such session/i
+/**
  * A remote port is a shared name on someone else's machine. When an earlier DSH
  * process died without tearing its forward down, sshd can still be holding that
  * port, and a new `-R` then either fails to bind or binds next to the dead
@@ -1346,6 +1355,31 @@ class Runtime {
     conversation.link?.unregister(sessionId)
   }
 
+  /**
+   * Forget a session the host no longer has, without pretending the front died.
+   * A front exit fails every conversation at once; this costs one conversation its
+   * ACP session and one replay, and the next attempt takes the normal session/new
+   * path instead of prompting an id the agent has thrown away.
+   */
+  #forgetSession(conversation, why) {
+    const lost = conversation.sessionId
+    if (lost === undefined) return
+    log(this.ctx, `${conversation.key}: ACP session ${lost} is gone host-side (${why}); rebuilding on the next attempt`)
+    diag('session.lost', { key: conversation.key, why: String(why).slice(0, 120) })
+    this.store.delete(this.persistedKey(conversation.key))
+    // Nothing will answer the tool calls that session had parked. Close them here:
+    // a dangling call keeps continuationResults() reporting a continuation, and the
+    // next attempt would then fail with "tool results without a session" instead of
+    // rebuilding. The id also has to stop routing notifications to this conversation.
+    conversation.settleStaleCalls('Tool execution was interrupted before a result was produced.')
+    conversation.link?.unregister(lost)
+    conversation.sessionId = undefined
+    conversation.toolKey = ''
+    conversation.baseline = []
+    conversation.recent.clear()
+    conversation.lastMessageId = undefined
+  }
+
   async #bootstrap() {
     this.link = new Link(this.ctx, this)
     await this.#listen()
@@ -1419,7 +1453,11 @@ class Runtime {
         `mkdir -p "${agentDir}" "${home}/agy" "${home}/workspace"`,
         `echo '${encode(JSON.stringify({ name: this.agent }, null, 2))}' | base64 -d > "${home}/config/plugins/${this.agent}/plugin.json"`,
         `echo '${encode(md)}' | base64 -d > "${agentDir}/${this.agent}.md"`,
-        `for src in "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" "$HOME/.gemini/antigravity/antigravity-oauth-token"; do if [ -s "$src" ]; then cp "$src" "${home}/agy/antigravity-oauth-token"; chmod 600 "${home}/agy/antigravity-oauth-token"; break; fi; done`,
+        // Only seed the token when the isolated home has none worth keeping. Two
+        // reasons: a source file can be a logged-out stub ({"token":null}), and agy
+        // rotates the token it holds — re-copying the official CLI's older copy on
+        // every new DSH process races that rotation and can invalidate both.
+        `dst="${home}/agy/antigravity-oauth-token"; ok=0; if [ -s "$dst" ] && [ "$(wc -c < "$dst")" -ge 100 ] && ! grep -q '"token":null' "$dst"; then ok=1; fi; if [ "$ok" = 0 ]; then for src in "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" "$HOME/.gemini/antigravity/antigravity-oauth-token"; do if [ -s "$src" ] && [ "$(wc -c < "$src")" -ge 100 ] && ! grep -q '"token":null' "$src"; then cp "$src" "$dst"; chmod 600 "$dst"; break; fi; done; fi`,
         `python3 -c 'import json,sys,pathlib; p=pathlib.Path(sys.argv[1]); d=json.loads(p.read_text()) if p.exists() else {}; d["toolPermission"]="always-proceed"; d.setdefault("agentMode",""); p.write_text(json.dumps(d,indent=2))' "${home}/agy/settings.json"`,
         'echo DSH_PREP_OK',
       ].join('\n')
@@ -1526,6 +1564,14 @@ class Runtime {
     const child = spawn('ssh', [...sshOptions(this.route), '-o', 'ExitOnForwardFailure=yes', '-N',
       '-R', `127.0.0.1:${this.remotePort}:127.0.0.1:${this.port}`, this.route.sshHost], { stdio: ['ignore', 'ignore', 'pipe'] })
     this.tunnel = child
+    // stop() may have run while this spawn was in flight, in which case its own
+    // teardown already passed: assigning here would leave a connected ssh holding
+    // the remote port for good. Discard the child instead of adopting it.
+    if (this.stopping) {
+      try { child.kill('SIGTERM') } catch { /* already gone */ }
+      this.tunnel = undefined
+      throw new Error('reverse tunnel discarded: provider is stopping')
+    }
     child.stderr.on('data', (chunk) => { this.tunnelStderr = (this.tunnelStderr + chunk.toString()).slice(-2000) })
     child.on('error', (error) => log(this.ctx, `${this.route.provider} reverse tunnel spawn error: ${error instanceof Error ? error.message : error}`))
     child.on('exit', (code) => {
@@ -1533,6 +1579,11 @@ class Runtime {
       this.#onTunnelExit(code)
     })
     await new Promise((resolve) => setTimeout(resolve, 700))
+    if (this.stopping) {
+      try { child.kill('SIGTERM') } catch { /* already gone */ }
+      if (this.tunnel === child) this.tunnel = undefined
+      throw new Error('reverse tunnel discarded: provider is stopping')
+    }
     if (child.exitCode != null) {
       throw new Error(`reverse tunnel failed: ${this.tunnelStderr.slice(-400)}`)
     }
@@ -1728,6 +1779,9 @@ class Runtime {
     this.tunnel = undefined
     try { this.link?.stop() } catch { /* already gone */ }
     this.link = undefined
+    // The save timer is unref'd, so a session bound moments before exit would
+    // otherwise be lost and the next start would replay instead of resuming.
+    this.store.save()
   }
 
   /** Drop ACP sessions that have been idle long enough to be worth reclaiming. */
@@ -2199,6 +2253,7 @@ class Runtime {
           setTimeout(() => { try { promptAgain(prompt) } catch { /* turn moved on */ } }, 500)
           return
         }
+        if (SESSION_LOST.test(text)) this.#forgetSession(conversation, text)
         conversation.stopWatchdog()
         conversation.push({ kind: 'error', error, epoch })
         conversation.activeTurn = undefined
@@ -2223,6 +2278,8 @@ class Runtime {
         conversation.retireTurnMessages()
       }, (error) => {
         if (conversation.epoch !== epoch || conversation.generation !== generation) return
+        const text = error instanceof Error ? error.message : String(error)
+        if (SESSION_LOST.test(text)) this.#forgetSession(conversation, text)
         conversation.push({ kind: 'error', error, epoch })
         conversation.activeTurn = undefined
         conversation.retireTurnMessages()

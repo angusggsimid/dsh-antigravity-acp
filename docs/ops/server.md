@@ -31,14 +31,21 @@
 
 | 情况 | 自动动作 |
 |---|---|
-| `agy acp` 的父进程已经不在 | 结束它。`sshd` 正常会在会话结束时收掉，父进程变成 1 说明没收掉，这类 worker 会一直占内存到下次重启 |
-| `agy acp` 超过 `AGY_MAX`（默认 1，即一台机器一个前端） | 保留最新的，结束更老的。多出来的是没被客户端收掉的 SSH 会话，每个大约 170MB。不足 45 秒的先留着，避免交接时误杀 |
+| `agy acp` 的父进程已经不在 | 结束它。`sshd` 正常会在会话结束时收掉，父进程变成 1 说明没收掉，这类进程会一直占内存到下次重启 |
+| 真正的 `agy acp` 前端超过 `AGY_MAX`（默认 1，即一台机器一个客户端） | 保留最新的前端，先结束它下面的会话 worker、再结束它本身。多出来的前端是没被客户端收掉的 SSH 会话，每个大约 170MB。不足 45 秒的先留着，避免交接时误杀。**`--process-per-session` 的会话 worker 是前端的子进程：不计入 `AGY_MAX`，也不会被单独结束** |
 | sshd 会话超过 3 分钟且没有已建立的 TCP 连接 | 结束这个会话。远端重启或网络断开后，会话会变成这种空壳 |
 | `gemini-bridge` 没在跑 | 拉起来。额度服务自己也配了 `Restart=always` |
-| 可用内存 < 400M | 按 RSS 从大到小结束 worker，直到回到 400M 以上（最多 3 个）。被结束的那条 ACP 会话会在插件下一轮重建 |
+| 额度桥读的官方 CLI token 被写成 `{"token":null}`（额度查询 502，但模型调用正常） | 从隔离目录里的有效 token 复制回 CLI 路径，重启 `gemini-bridge`，记 `action=restored-cli-token`。10 分钟内最多修一次，避免重启循环 |
+| 可用内存 < 400M | 按 RSS 从大到小结束 `agy acp` 进程，直到回到 400M 以上（最多 3 个）。选中的是 worker 就重建一条会话；选中的是前端就连它下面的 worker 一起收掉 |
 | 磁盘占用 ≥ 85% | 收缩 journald 到 100M、删掉 3 天前的 `.gz` 日志、清空轮转中的看护日志 |
 | 端口 22 连续两次拿不到 SSH banner | 重启 `sshd`，并验证它恢复应答。30 分钟内最多 3 次，防止重启循环 |
 | 可用内存 < 80M **且** sshd 已经不应答 | 重启机器。这是最后手段，只在"已经冻住"这个特征同时成立时触发，且每次开机最多一次 |
+
+**为什么"前端"和"worker"必须分开数**（2026-11-16 23:58 事故）：旧版本用 `pgrep -f 'agy acp'`
+当客户端数量，而 `--process-per-session` 的每个会话 worker 命令行与前端完全一样，于是"标题生成
++ 主任务两个会话 = 3 个进程 > `AGY_MAX=1`"，看护脚本把两个 worker 同时 SIGTERM 掉，正在跑的
+那一轮于是以 `Session not found: c31bc83b-…` 失败。现在按 `argv` 是否真的以 `agy acp` 开头匹配
+（一条只是提到这几个字的命令行不算），并且只在前端之间比较 `AGY_MAX`。
 
 4. **内核看门狗（softdog）**：上面那些都跑在用户态，如果用户态整个停住（内存冻死就是这种），
    就没有任何计划任务能执行。softdog 是内核里的计时器，systemd 每 60 秒喂一次；喂不上，
@@ -69,14 +76,39 @@ tail -5 /var/log/antigravity-guard.log
 ```
 
 ```
-17:04:37 status=ok  load=0.00 mem_avail=1155M swap=0/2047M iowait=0% disk=16% agy=1 orphan=0 reaped=0 actions=0
-17:05:08 status=ok  load=0.00 mem_avail=1166M swap=0/2047M iowait=0% disk=16% agy=2 orphan=1 reaped=1 actions=1
+17:04:37 status=ok  load=0.00 mem_avail=1155M swap=0/2047M iowait=0% disk=16% fronts=1 workers=2 orphan=0 reaped=0 actions=0
+17:05:08 status=ok  load=0.00 mem_avail=1166M swap=0/2047M iowait=0% disk=16% fronts=1 workers=1 orphan=1 reaped=1 actions=1
 17:05:08 action=reaped-orphan pid=3441
 ```
 
+- `fronts` 是客户端数量（每个 SSH 连进来的 `agy acp` 前端算一个），`workers` 是这些前端下面的会话
+  worker 数量。**`fronts=1 workers=2` 是正常的**：一个客户端开着两个会话。worker 不参与 `AGY_MAX`。
 - `actions` 是这一轮动手的次数，`action=` 开头的行是具体做了什么的记录。
+- 状态行是在动作**之后**统计的，所以 `action=capped-front` 之后看到的 `fronts` 已经是收尾后的数字。
 - `status=warn` 会带上原因：`mem<200M`、`disk>=85%`、`swap>=80%`、`sshd-no-banner`。
 - `orphan` / `reaped` 持续增长，说明有客户端在反复断开又没干净收尾。
+
+## 排障
+
+跑完一次长请求后，怎么判断它是否「完整执行」（会话侧 / 主机侧 / 插件侧三处对照），见
+[`diagnostics.md`](diagnostics.md)。
+
+## 改完之后怎么验证
+
+看护脚本没有自动化测试，改动后应在**空闲的那台机器**上跑一遍下面三条（先
+`sudo systemctl stop antigravity-guard.timer`，验证完再 `start`，免得定时器与手动执行互相干扰）。
+每条都用假进程 `exec -a "agy acp ..." sleep` 冒充，不碰真实会话：
+
+| 场景 | 期望 |
+|---|---|
+| 1 个前端 + 2 个会话 worker（两个会话在跑，就是 11-16 事故的形状） | `fronts=1 workers=2 actions=0`，三个进程都还在 |
+| 2 个前端，各带 1 个 worker（一个是泄漏的旧客户端） | `action=capped-front`，最老那棵（前端 + worker）都没了，最新的还在，状态行显示 `fronts=1 workers=1` |
+| 一个 `SIGKILL` 掉前端后留下的 worker（父进程变成 1） | `action=reaped-orphan`，状态行 `fronts=0 workers=0 orphan=1`，该 worker 消失 |
+
+| 官方 CLI 的 token 被写成 `{"token":null}`（额度查询 502、模型调用仍正常） | 下一 tick 出现 `action=restored-cli-token home=<家目录>`，token 被恢复、`gemini-bridge` 重启、额度接口回到 200；随后 tick 不再重复动作（10 分钟节流） |
+
+另外两种反例也要看：一条只是**提及** `agy acp` 字样的命令行（例如 `grep agy acp /var/log`）
+不能被计入 `fronts`，也不能被杀；`fronts` 为 0 时守卫必须完全不动手。
 
 ## 阈值
 

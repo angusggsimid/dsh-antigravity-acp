@@ -11,8 +11,8 @@
 # This installs a guard that acts on its own, every minute:
 #   1. swap with a low swappiness, so pressure slows the host instead of freezing it
 #   2. capped journald and rotated guard log, so disk pressure cannot build up
-#   3. reaps `agy acp` workers whose parent is gone
-#   4. frees memory by ending the largest worker when the host is nearly out
+#   3. reaps `agy acp` processes whose parent (the front, or its sshd) is gone
+#   4. frees memory by ending the largest `agy acp` process when the host is nearly out
 #   5. restarts sshd when it stops answering on port 22
 #   6. reboots, as the last resort, when memory is critical and sshd is already gone
 #
@@ -28,8 +28,10 @@ GUARD_BIN="/usr/local/sbin/antigravity-guard"
 STATE_DIR="/run/antigravity-guard"
 MEM_WARN_MB="${MEM_WARN_MB:-200}"
 MEM_FREE_MB="${MEM_FREE_MB:-400}"
-# One `agy acp` front per host. Session workers are inside that process; a second
-# copy is a leaked SSH session, not more capacity.
+# One `agy acp` front per host. A front is one SSH client; the session workers it
+# forks under `--process-per-session` are children and are never counted as
+# capacity, and never killed on their own. A second *front* is a leaked SSH
+# session, not more capacity.
 AGY_MAX="${AGY_MAX:-1}"
 MEM_REBOOT_MB="${MEM_REBOOT_MB:-80}"
 DISK_WARN_PCT="${DISK_WARN_PCT:-85}"
@@ -149,30 +151,65 @@ if ! timeout "\$SSHD_PROBE_TIMEOUT" bash -c 'exec 3<>/dev/tcp/127.0.0.1/22 && IF
   banner=dead
 fi
 
-# ---- workers: count, reap orphans, free memory under pressure
-agy=0; orphan=0; reaped=0; killed_heavy=0
-pids=\$(pgrep -f 'agy acp' 2>/dev/null || true)
-for pid in \$pids; do
+# ---- processes: fronts are clients, workers are their children
+#
+# agy acp --process-per-session forks one worker per ACP session, and a worker's
+# command line is identical to the front's. Counting agy acp therefore counted
+# workers as clients: two open sessions meant agy=3 > AGY_MAX=1, and the guard
+# ended the two workers — killing sessions that a live client was still using.
+# A pid counts only when its argv really is agy acp, so a shell that merely
+# mentions the words (an ops command, this script) is not mistaken for a client.
+AGY_RE='(^|/)agy acp( |\$)'
+agy_pids=\$(pgrep -f "\$AGY_RE" 2>/dev/null || true)
+agy=0; fronts=0; workers=0; orphan=0; reaped=0; killed_heavy=0
+front_pids=''
+# Walk up the ancestry instead of trusting one ppid hop: today a worker is a
+# direct child of its front, but classifying a worker as a front is the exact
+# mistake that killed live sessions, so the check must not depend on that detail.
+has_agy_ancestor() {
+  local up=\$1 hops=0
+  while [ "\$hops" -lt 8 ] && [ "\${up:-0}" != "0" ] && [ "\$up" != "1" ]; do
+    printf '%s\n' \$agy_pids | grep -qx "\$up" && return 0
+    up=\$(awk '{print \$4}' "/proc/\$up/stat" 2>/dev/null || echo 1)
+    hops=\$((hops + 1))
+  done
+  return 1
+}
+for pid in \$agy_pids; do
   agy=\$((agy + 1))
   ppid=\$(awk '{print \$4}' "/proc/\$pid/stat" 2>/dev/null || echo 1)
   if [ "\${ppid:-1}" = "1" ]; then
     orphan=\$((orphan + 1))
     kill -TERM "\$pid" 2>/dev/null && { reaped=\$((reaped + 1)); act "reaped-orphan pid=\$pid"; }
+    continue
+  fi
+  if has_agy_ancestor "\$ppid"; then
+    workers=\$((workers + 1))
+  else
+    fronts=\$((fronts + 1))
+    front_pids="\$front_pids \$pid"
   fi
 done
 # One front per host. Anything beyond AGY_MAX is a leaked SSH session whose
-# client already went away. Keep the newest, and leave a process younger than
-# 45s alone so a handover can overlap for one cycle.
-if [ "\$agy" -gt "\$AGY_MAX" ]; then
-  kept=0
-  for pid in \$(ps -eo pid=,etimes=,args= | awk '/agy acp/ && !/awk/ {print \$2, \$1}' | sort -n | awk '{print \$2}'); do
-    if [ "\$kept" -lt "\$AGY_MAX" ]; then kept=\$((kept + 1)); continue; fi
+# client already went away. Keep the newest front — that is the live client — and
+# end an older one whole: end the workers under it first, or they outlive their
+# front for a cycle. A process younger than 45s is left alone so a handover can
+# overlap for one cycle.
+if [ "\$fronts" -gt "\$AGY_MAX" ]; then
+  excess=\$((fronts - AGY_MAX))
+  # Work from the pid list already classified above, never from a fresh text
+  # match: -p fails loudly on a pid that just exited instead of silently pairing
+  # the count with another process. Descending etimes = oldest first.
+  for pid in \$(ps -o pid=,etimes= -p \$front_pids 2>/dev/null | sort -k2 -rn | awk '{print \$1}'); do
+    [ "\$excess" -le 0 ] && break
+    printf '%s\n' \$front_pids | grep -qx "\$pid" || continue
     age=\$(ps -o etimes= -p "\$pid" 2>/dev/null | tr -d ' ')
     [ "\${age:-0}" -lt 45 ] && continue
-    kill -TERM "\$pid" 2>/dev/null && act "capped-worker pid=\$pid agy=\$agy cap=\$AGY_MAX"
+    pkill -TERM -P "\$pid" -f "\$AGY_RE" 2>/dev/null
+    kill -TERM "\$pid" 2>/dev/null && { act "capped-front pid=\$pid fronts=\$fronts cap=\$AGY_MAX"; excess=\$((excess - 1)); }
   done
   sleep 2
-  agy=\$(pgrep -fc '[a]gy acp' 2>/dev/null || true)
+  agy=\$(pgrep -fc "\$AGY_RE" 2>/dev/null || true)
   mem_avail=\$(awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo)
 fi
 # An sshd session with no established socket is a leftover from a client that
@@ -185,20 +222,67 @@ done
 if ! systemctl is-active --quiet gemini-bridge 2>/dev/null; then
   systemctl start gemini-bridge 2>/dev/null && act "started-gemini-bridge"
 fi
+# The quota bridge authenticates with the official CLI's token file, and a
+# logged-out stub there ({"token":null}) turns every quota call into 502 while
+# model calls keep working through agy's own copy. Repair it from the isolated
+# copy and restart the bridge once; throttled so a repeatedly-broken file cannot
+# turn into a restart loop. The guard runs as root while a client may run as a
+# normal user, so find the home that actually holds the isolated token.
+token_ok() { [ -s "\$1" ] && [ "\$(wc -c < "\$1" 2>/dev/null || echo 0)" -ge 100 ] && ! grep -q '"token":null' "\$1"; }
+for token_home in /root /home/*; do
+  [ -s "\$token_home/.dsh-antigravity/agy/antigravity-oauth-token" ] || continue
+  CLI_TOKEN="\$token_home/.gemini/antigravity-cli/antigravity-oauth-token"
+  AGY_TOKEN="\$token_home/.dsh-antigravity/agy/antigravity-oauth-token"
+  token_ok "\$AGY_TOKEN" || continue
+  token_ok "\$CLI_TOKEN" && break
+  last="\$(cat "\$STATE/cli-token-fix" 2>/dev/null || echo 0)"
+  [ \$(( \$(date +%s) - last )) -le 600 ] && break
+  mkdir -p "\$(dirname "\$CLI_TOKEN")"
+  if cp "\$AGY_TOKEN" "\$CLI_TOKEN" && chmod 600 "\$CLI_TOKEN"; then
+    date +%s > "\$STATE/cli-token-fix"
+    systemctl restart gemini-bridge 2>/dev/null
+    act "restored-cli-token home=\$token_home"
+  fi
+  break
+done
+
 if [ "\$mem_avail" -lt "\$MEM_FREE_MB" ] && [ "\$agy" -gt 0 ]; then
-  # Nearly out of memory: end the largest worker rather than let the box freeze.
-  # That ACP session is rebound by the plugin on its next turn.
+  # Nearly out of memory: end the largest process rather than let the box freeze.
+  # A worker takes one ACP session with it, which the plugin rebuilds next turn; a
+  # front takes every session on that client, which is the bigger win under real
+  # pressure, and its workers go with it instead of being left orphaned.
   while [ "\$killed_heavy" -lt 3 ]; do
-    victim=\$(ps -eo pid=,rss=,args= | awk '/agy acp/ && !/awk/ {print \$1, \$2}' | sort -k2 -nr | head -1 | cut -d' ' -f1)
+    # Same rule as the cap above: victims come from the anchored pgrep list, so a
+    # shell that merely mentions "agy acp" in its arguments is never a candidate.
+    victims=\$(pgrep -f "\$AGY_RE" 2>/dev/null || true)
+    [ -z "\${victims:-}" ] && break
+    victim=\$(ps -o pid=,rss= -p \$victims 2>/dev/null | sort -k2 -nr | head -1 | awk '{print \$1}')
     [ -z "\${victim:-}" ] && break
-    kill -TERM "\$victim" 2>/dev/null || break
+    if printf '%s\n' \$front_pids | grep -qx "\$victim"; then
+      pkill -TERM -P "\$victim" -f "\$AGY_RE" 2>/dev/null
+      kill -TERM "\$victim" 2>/dev/null || break
+      act "freed-memory pid=\$victim kind=front mem_avail=\${mem_avail}M"
+    else
+      kill -TERM "\$victim" 2>/dev/null || break
+      act "freed-memory pid=\$victim kind=worker mem_avail=\${mem_avail}M"
+    fi
     killed_heavy=\$((killed_heavy + 1))
-    act "freed-memory pid=\$victim mem_avail=\${mem_avail}M"
     sleep 2
     mem_avail=\$(awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo)
     [ "\$mem_avail" -ge "\$MEM_FREE_MB" ] && break
   done
-  agy=\$(pgrep -fc '[a]gy acp' 2>/dev/null || true)
+  agy=\$(pgrep -fc "\$AGY_RE" 2>/dev/null || true)
+fi
+# Report what is left, not what was seen before the actions above: a status line
+# claiming fronts=2 right after ending one is the kind of line that hides a bug.
+if [ "\$actions" -gt 0 ]; then
+  agy=0; fronts=0; workers=0
+  left=\$(pgrep -f "\$AGY_RE" 2>/dev/null || true)
+  for pid in \$left; do
+    agy=\$((agy + 1))
+    ppid=\$(awk '{print \$4}' "/proc/\$pid/stat" 2>/dev/null || echo 1)
+    if printf '%s\n' \$left | grep -qx "\$ppid"; then workers=\$((workers + 1)); else fronts=\$((fronts + 1)); fi
+  done
 fi
 
 # ---- disk pressure: shrink logs before anything else needs space
@@ -250,9 +334,9 @@ status=ok
 [ "\$swap_total" -gt 0 ] && [ "\$swap_used" -gt \$((swap_total * 8 / 10)) ] && { status=warn; note 'swap>=80%'; }
 [ "\$banner" = dead ] && { status=warn; note 'sshd-no-banner'; }
 
-printf '%s status=%s load=%s mem_avail=%sM swap=%s/%sM iowait=%s%% disk=%s%% agy=%s orphan=%s reaped=%s actions=%s %s\n' \
+printf '%s status=%s load=%s mem_avail=%sM swap=%s/%sM iowait=%s%% disk=%s%% fronts=%s workers=%s orphan=%s reaped=%s actions=%s %s\n' \
   "\$(date -Is)" "\$status" "\$load1" "\$mem_avail" "\$swap_used" "\$swap_total" "\$iowait" "\$disk_used" \
-  "\$agy" "\$orphan" "\$reaped" "\$actions" "\$notes" >> "\$LOG"
+  "\$fronts" "\$workers" "\$orphan" "\$reaped" "\$actions" "\$notes" >> "\$LOG"
 EOF
 chmod 755 "$GUARD_BIN"
 install -d "$STATE_DIR"

@@ -25,6 +25,14 @@ const started = Date.now()
 const scripts = []          // sessionId -> session/new params (+ __quiet)
 const cancelled = new Set()
 let nextSession = 0
+/** 1-based prompt calls that answer `Session not found` ("2,4" loses the 2nd and 4th). */
+const LOST_AT = new Set(String(process.env.MOCK_PROMPT_LOST_AT ?? '')
+  .split(',')
+  .map((part) => Number.parseInt(part.trim(), 10))
+  .filter((n) => Number.isFinite(n) && n > 0))
+/** Sessions the host has thrown away; every later prompt on them fails too. */
+const lostIds = new Set()
+let promptSeq = 0
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function log(...parts) {
@@ -83,6 +91,19 @@ async function mcpCall(url, headers, method, params) {
 }
 
 async function handlePrompt(id, params) {
+  // A host can lose a session between two prompts (worker killed, front restarted).
+  // That prompt then fails exactly the way `agy acp` does, and the id stays gone
+  // until a NEW session is opened, so recovery is testable without killing anything.
+  promptSeq += 1
+  if (LOST_AT.has(promptSeq) || lostIds.has(params?.sessionId)) {
+    const lost = new Error(`Session not found: ${params?.sessionId}`)
+    lost.code = -32002
+    lostIds.add(params?.sessionId)
+    const state = loadState()
+    if (state.sessions) delete state.sessions[params?.sessionId]
+    saveState(state)
+    throw lost
+  }
   const sessionId = params.sessionId
   const prompt = params.prompt ?? []
   const text = prompt.filter((b) => b?.type === 'text').map((b) => b.text).join('\n')
@@ -257,7 +278,7 @@ rl.on('line', (line) => {
   if (method === 'session/prompt') {
     handlePrompt(id, params).catch((error) => {
       log(`prompt failed: ${error.message}`)
-      send({ jsonrpc: '2.0', id, error: { code: -32000, message: error.message } })
+      send({ jsonrpc: '2.0', id, error: { code: error.code ?? -32000, message: error.message } })
     })
     return
   }

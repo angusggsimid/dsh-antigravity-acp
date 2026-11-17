@@ -11,5 +11,45 @@ DeepSeek Harness 插件包。通过 SSH 上的官方 `agy acp` 运行 Gemini。�
 按仓库地址安装时用根目录的 `package.json`。本目录仍是 profile 里 `link:` 的目标。不要单独搬走，也不要发布到 npm。
 
 ```bash
-npm test
+npm test                 # offline: mock ACP, no host, no quota
+npm run test:real        # real host: two sessions, one tool round-trip (~90s)
+npm run test:real:soak   # real host: long turns, concurrency, guard ticks, worker kill (~9min)
 ```
+
+`test:real:soak` is the one that reproduces the field failures. In one run it:
+
+1. drives a multi-minute, tool-heavy turn across host-guard ticks, with a second
+   session alive alongside (this is the 2026-11-16 shape: one front, several workers),
+2. kills the ACP worker serving a conversation and asserts DSH's retry rebuilds the
+   session and finishes the request,
+3. waits out the 120s idle TTL, asserts the session was reclaimed and then **resumed
+   without replay** (the model must still recall a value from before the reclaim),
+4. kills the whole ACP front and asserts a new one is spawned and the conversation
+   still answers,
+5. runs a research-shaped request (web fetch, file write, read-back, long prose).
+
+Two opt-in scenarios cover the deliverable itself:
+
+- `SOAK_DOC=1` — research via curl, then a 175s gap (the session is reclaimed and
+  resumed mid-workflow), then a Python/docx/matplotlib build, verified structurally
+  by reopening the file (paragraphs, tables, embedded image).
+- `SOAK_ARTIFACT=1` — hands the model a ~2KB build script in one tool call and checks
+  the resulting `.docx`; this is also the large-tool-argument path.
+- `SOAK_REPEAT_LOSS=1` — kills the session, lets it rebuild, then kills the rebuilt
+  session again; a conversation must survive repeated losses, not just one.
+- `SOAK_ABORT=1` — cancels a turn mid-flight (the Stop button), then asserts the next
+  turns answer normally with no stale tool call leaking in.
+
+Restarting DSH does not throw the chat away: `agy` persists its sessions on the host,
+so a new plugin process resumes the same ACP session (no replay) when the history still
+matches, and rebuilds with a replay when it does not. Both paths were checked against a
+real host by starting a second plugin process on the same session store.
+
+The guard-regression drill uses the same harness: install the OLD `server-guard.sh` on an
+idle host, then run with `SOAK_ROUTE=1 SOAK_EXPECT_GUARD_KILLS=1` (and `SOAK_CHAOS=0`).
+The point is that the host is *supposed* to kill workers here; the request must still
+complete because the plugin rebuilds. Restore the current guard afterwards.
+
+It refuses to start when another client already owns the route. Trim with
+`SOAK_ROUNDS`, `SOAK_SLEEP_S`, `SOAK_SKIP_ROUNDS`, `SOAK_SKIP_RESEARCH`,
+`SOAK_LIFECYCLE=0`, `SOAK_DOC=0`, `SOAK_ARTIFACT=0`.
