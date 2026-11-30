@@ -187,6 +187,9 @@ const SYSTEM_PREAMBLE = [
   // own working directory, so `shot.png` saved through it is invisible to a tool
   // that resolves relative paths against the session workspace.
   'Relative paths are not shared between tools. A Playwright screenshot saved as `shot.png` goes to the MCP server\'s own directory (' + SCREENSHOT_DIR + ') and a harness file tool will not find it there. Save and read screenshots by absolute path.',
+  // File attachments arrive as text with their stored absolute path: the model
+  // must treat that path as real and open it, never answer "I cannot read files".
+  'A user attachment appears as `[file <name> -> <absolute path>]`. That file is real and readable: open it with a harness tool (bash/read; for Office files unzip the package or use python-docx/python-pptx). Never reply that you cannot open an attached file when its path is given.',
 ].join('\n')
 /** Debug hook: run a local stand-in instead of `ssh … agy acp`. Test only. */
 const ACP_COMMAND = process.env.DSH_AGY_ACP_COMMAND || ''
@@ -1101,7 +1104,18 @@ async function blocksFromContent(content, attachments) {
         blocks.push({ type: 'text', text: `[image unreadable: ${error instanceof Error ? error.message : error}]` })
       }
     } else if (block?.type === 'image') blocks.push({ type: 'text', text: '[image omitted]' })
-    else if (block?.type === 'file') blocks.push({ type: 'text', text: `[file ${block.attachment?.name ?? ''}]` })
+    else if (block?.type === 'file') {
+      // ACP prompt blocks carry text and images only, so a file never travels as
+      // bytes. Hand the model its local path instead: the harness stored the
+      // upload, and the model can open it with bash/read (unzip, python-pptx, …).
+      // Built-in tools do not exist here, so a bare name would be a dead end.
+      const name = block.attachment?.name ?? ''
+      let hostPath
+      try { hostPath = attachments?.fileHostPath?.(block.attachment) } catch { hostPath = undefined }
+      blocks.push({ type: 'text', text: hostPath
+        ? `[file ${name} -> ${hostPath}] The user attached this file; it exists at that absolute path. Inspect it with a harness tool (e.g. bash) instead of guessing.`
+        : `[file ${name}]` })
+    }
   }
   return blocks
 }
@@ -1170,13 +1184,18 @@ async function renderTranscript(messages, attachments) {
     : ''
   const blocks = [{ type: 'text', text: (body || '(empty)') + footer }]
   const recentUsers = messages.filter((message) => message.role === 'user').slice(-MAX_TRANSCRIPT_IMAGES)
-  const images = []
+  const extras = []
   for (const message of recentUsers) {
     const extra = (message.content ?? []).filter((block) => block.type !== 'text')
     if (extra.length === 0) continue
-    images.push(...await blocksFromContent(extra, attachments))
+    extras.push(...await blocksFromContent(extra, attachments))
   }
-  const imageBlocks = images.filter((block) => block.type === 'image').slice(-MAX_TRANSCRIPT_IMAGES)
+  // A file attachment becomes text (its stored absolute path), not an image; the
+  // replay used to keep only image blocks and silently dropped it, so a file sent
+  // as the first message of a session never reached the model at all.
+  const textExtras = extras.filter((block) => block.type === 'text')
+  if (textExtras.length > 0) blocks.push(...textExtras)
+  const imageBlocks = extras.filter((block) => block.type === 'image').slice(-MAX_TRANSCRIPT_IMAGES)
   if (imageBlocks.length > 0) blocks.push(...imageBlocks)
   return blocks
 }

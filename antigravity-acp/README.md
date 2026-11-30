@@ -28,6 +28,21 @@ npm run test:real:soak   # real host: long turns, concurrency, guard ticks, work
    still answers,
 5. runs a research-shaped request (web fetch, file write, read-back, long prose).
 
+## Attachments
+
+ACP prompt blocks carry text and images only, so an uploaded file cannot travel as
+bytes. Images are read from the attachment store and sent as base64. Any other file
+is forwarded as its **stored absolute path**:
+
+```
+[file deck.pptx -> /Users/…/.dsh/attachments/v1/files/ab/abc/deck.pptx] The user attached this file; it exists at that absolute path. Inspect it with a harness tool (e.g. bash) instead of guessing.
+```
+
+The model then opens it with the normal tools (unzip, python-docx, python-pptx, …).
+Before 5.5.15 the file block degraded to a bare `[file name]`, and the replay path
+dropped it entirely — the model could not reach the content and answered that it
+could not read files. `test/file-attachment.test.mjs` locks both paths down.
+
 Two opt-in scenarios cover the deliverable itself:
 
 - `SOAK_DOC=1` — research via curl, then a 175s gap (the session is reclaimed and
