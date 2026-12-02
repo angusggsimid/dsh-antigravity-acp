@@ -123,6 +123,14 @@ const SESSION_REPAIRS = Number(process.env.DSH_AGY_SESSION_REPAIRS ?? 2)
 // missing id as JSON-RPC -32002 and the wording can be "trajectory not found".
 const SESSION_LOST = /session not found|unknown session|no such session|trajectory not found/i
 /**
+ * agy updates itself in place. A front started before the update keeps running the
+ * renamed/deleted binary, so the moment it must fork a worker (a new session, or a
+ * model/effort change that restarts the session's worker) it fails with
+ * `fork/exec …/agy.<ts>.old: no such file or directory`. The front is alive but
+ * useless: replace it and retry instead of reporting the turn as failed.
+ */
+const FRONT_STALE = /starting worker|fork\/exec .*\.old\b|no such file or directory.*\/agy/i
+/**
  * A remote port is a shared name on someone else's machine. When an earlier DSH
  * process died without tearing its forward down, sshd can still be holding that
  * port, and a new `-R` then either fails to bind or binds next to the dead
@@ -1441,6 +1449,38 @@ class Runtime {
     conversation.lastMessageId = undefined
   }
 
+  /**
+   * Replace an ACP front that is running a binary replaced on disk by agy's
+   * self-update. Every session lived in that process, so their ids are dropped and
+   * the next attempt opens fresh ones on the new front.
+   */
+  async #restartFront(reason) {
+    const detail = String(reason).replace(/\s+/g, ' ').slice(0, 160)
+    log(this.ctx, `${this.route.provider}: ACP front is running a replaced binary (${detail}); restarting it`)
+    diag('front.stale', { reason: detail })
+    const old = this.link
+    this.link = undefined
+    try { old?.stop() } catch { /* already gone */ }
+    for (const conversation of this.conversations.values()) {
+      conversation.sessionId = undefined
+      conversation.toolKey = ''
+      conversation.baseline = []
+      conversation.linkEpoch = undefined
+      conversation.model = undefined
+      conversation.effort = undefined
+      conversation.needsRepair = false
+      conversation.repairReason = undefined
+      conversation.link = undefined
+    }
+    // The MCP bridge (this.server) stays up: only the ACP child is replaced, and
+    // the conversations keep their tenant/secret, so the new front dials the same
+    // URL. Re-running #listen() here would bind the port twice.
+    this.link = new Link(this.ctx, this)
+    for (const conversation of this.conversations.values()) conversation.link = this.link
+    await this.link.start()
+    log(this.ctx, `${this.route.provider}: ACP front restarted (${this.link.agentVersion ?? 'unknown version'})`)
+  }
+
   async #bootstrap() {
     this.link = new Link(this.ctx, this)
     await this.#listen()
@@ -2242,8 +2282,20 @@ class Runtime {
           log(this.ctx, `not re-handshaking ${conversation.key}: ${SESSION_REPAIRS} repairs already spent`)
         }
       }
-      await this.ensureSession(conversation, tools, { messages, forceNew, system: options.system ?? '' })
-      await this.configure(conversation, options.reasoningEffort)
+      try {
+        await this.ensureSession(conversation, tools, { messages, forceNew, system: options.system ?? '' })
+        await this.configure(conversation, options.reasoningEffort)
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error)
+        // A front that cannot fork workers is dead weight; DSH retries the turn, so
+        // replace the front here and let the retry handshake against the new binary.
+        if (FRONT_STALE.test(text)) {
+          try { await this.#restartFront(text) } catch (restartError) {
+            log(this.ctx, `${this.route.provider}: front restart failed: ${restartError instanceof Error ? restartError.message : restartError}`)
+          }
+        }
+        throw error
+      }
     } else if (!conversation.sessionId) {
       throw new Error('tool results arrived without an Antigravity session')
     } else {

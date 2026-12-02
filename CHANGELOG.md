@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.5.18
+
+- agy 自更新后的自愈：前端进程若还在跑被改名的旧二进制，创建会话或切换 model/effort（都会重启 worker）会报
+  `starting worker: fork/exec …/agy.<ts>.old: no such file or directory`。插件识别这类错误后重启 ACP 前端
+  （MCP 桥不动，会话 id 作废），DSH 的重试落到新二进制上，用户侧一般看不到失败。
+- 新增 `test/front-stale.test.mjs`：模拟「切到 xhigh 触发 worker 重启 → 旧二进制报错 → 换前端 → 重试成功」。
+
 ## 5.5.17
 
 - 启动时回收上一条 DSH 进程遗留的隧道 ssh（`-N -R`，同 key 同 host）：被强杀的应用会把隧道子进程留成孤儿，它继续占着远端端口，新进程的每条转发都被拒绝，重试 20 次后整条线路进入 hold-off。

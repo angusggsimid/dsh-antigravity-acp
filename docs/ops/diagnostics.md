@@ -68,6 +68,18 @@ ssh admin@47.81.36.190 'ls -t ~/.dsh-antigravity/agy/log/acp-front-*.log | head 
 机器只有 1.6G 内存时，可以用 `MEM_FREE_MB=300` 重装守卫（`sudo MEM_FREE_MB=300 bash server-guard.sh`）
 来降低误杀概率，swap 和 softdog 仍然兜底。
 
+### 切换 effort / 模型时报 `fork/exec …/agy.<ts>.old: no such file or directory`
+
+现象：`用 xhigh`（或任何会让会话 worker 重启的操作）后，回合失败：
+`Failed to start a Antigravity process for the session: starting worker: fork/exec /home/admin/.local/bin/agy.1796195268336667574.old: no such file or directory`。
+
+原因：agy **在运行中自动升级**了。升级会把正在运行的二进制改名成 `agy.<时间戳>.old` 再装新的；已启动的
+ACP 前端仍持有这个旧路径，一旦需要 fork 新 worker（新会话、切换 effort/model）就找不到文件。前端进程本身
+活着，所以看起来不像崩溃。
+
+处理：5.5.18 起插件识别该错误后自动重启前端并让重试落到新二进制；更早版本重启一次 DSH 即可。
+如果经常遇到，可以在主机上关掉 agy 的自动更新，或升级后用 `agy --version` 确认前端与磁盘一致。
+
 ### 重启应用后报 "20 tunnel attempts within 10 minutes; holding off"
 
 现象：重启 DSH 后的第一或第二个 Gemini 回合失败，报「20 tunnel attempts within 10 minutes」，

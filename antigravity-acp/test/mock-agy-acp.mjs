@@ -10,7 +10,7 @@
  *   KW_TOOL:<name>      perform an MCP tools/call against the bridge, then answer
  *   KW_REPORT_BLOCKS    answer with the prompt's block composition
  */
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const STATE = process.env.MOCK_STATE || '/tmp/mock-acp-state.json'
@@ -281,6 +281,22 @@ rl.on('line', (line) => {
     return
   }
   if (method === 'session/set_config_option') {
+    // agy auto-updated on disk: an effort change restarts the session worker and
+    // the old front forks a binary that no longer exists. MOCK_STALE_EFFORT drives
+    // the adapter's stale-front recovery.
+    const staleEffort = process.env.MOCK_STALE_EFFORT
+    const values = params ?? {}
+    // One-shot across processes: a front restart spawns a NEW mock, so the flag
+    // cannot live in the process.
+    const marker = process.env.MOCK_STALE_MARKER ?? '/tmp/mock-stale-fired'
+    if (staleEffort && values.configId === 'thought_level' && values.value === staleEffort && !existsSync(marker)) {
+      try { writeFileSync(marker, '1') } catch { /* ignore */ }
+      send({ jsonrpc: '2.0', id, error: {
+        code: -32603,
+        message: 'Failed to start a Antigravity process for the session: starting worker: fork/exec /home/admin/.local/bin/agy.1796195268336667574.old: no such file or directory',
+      } })
+      return
+    }
     send({ jsonrpc: '2.0', id, result: {} })
     return
   }
