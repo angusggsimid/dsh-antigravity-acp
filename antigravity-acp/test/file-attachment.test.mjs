@@ -59,7 +59,7 @@ async function turn(sessionId, content) {
   const timer = setTimeout(() => controller.abort(), 25_000)
   try {
     const stream = adapter.stream({
-      provider: 'antigravity', model: 'gemini-3.8-flash',
+      provider: 'antigravity', model: 'gemini-4-hydrogen',
       messages: [{ role: 'user', id: 'u1', content }],
       tools: [], sessionId, reasoningEffort: 'medium', signal: controller.signal,
     })

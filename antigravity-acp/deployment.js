@@ -36,8 +36,8 @@ function routeFrom(raw, index) {
     providerName: String(source.providerName || (index === 0 ? 'Gemini (AI Pro)' : `Gemini (AI Pro ${index + 1})`)),
     // Whatever id `agy` accepts on that host. The default is the one this plugin
     // was brought up on; the tunnel and the tool path do not change with it.
-    modelId: String(source.modelId || 'gemini-3.8-flash'),
-    modelName: String(source.modelName || 'Gemini 3.8 Flash'),
+    modelId: String(source.modelId || 'gemini-4-hydrogen'),
+    modelName: String(source.modelName || 'Gemini 4 Hydrogen'),
     sshHost: String(source.sshHost || ''),
     sshKey: String(source.sshKey || ''),
     mcpPort: Number((index === 0 ? process.env.DSH_AGY_MCP_PORT : '') || source.mcpPort || 0) || 0,
@@ -63,7 +63,7 @@ function configuredRoutes() {
     id: 'primary',
     provider: 'antigravity',
     providerName: 'Gemini (AI Pro)',
-    modelName: 'Gemini 3.8 Flash',
+    modelName: 'Gemini 4 Hydrogen',
     sshHost: pick('DSH_AGY_SSH_HOST', local.sshHost),
     sshKey: pick('DSH_AGY_SSH_KEY', local.sshKey),
     mcpPort: pick('DSH_AGY_MCP_PORT', local.mcpPort, '0'),

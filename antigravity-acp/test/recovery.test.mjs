@@ -51,7 +51,7 @@ async function runTurn(sessionId, text) {
   const out = { text: '', failure: undefined, finish: undefined }
   try {
     const stream = adapter.stream({
-      provider: 'antigravity', model: 'gemini-3.8-flash',
+      provider: 'antigravity', model: 'gemini-4-hydrogen',
       messages: [userMessage(text)], tools: [], sessionId,
       reasoningEffort: 'medium', signal: undefined,
     })
@@ -113,7 +113,7 @@ const TOOL_A = { name: 'alpha_tool', description: 'A', parameters: { type: 'obje
 async function turnWith(sessionId, messages, tools) {
   const out = { text: '', toolCalls: [], finish: undefined, failure: undefined }
   const stream = adapter.stream({
-    provider: 'antigravity', model: 'gemini-3.8-flash',
+    provider: 'antigravity', model: 'gemini-4-hydrogen',
     messages, tools, sessionId, reasoningEffort: 'medium',
   })
   for await (const chunk of stream) {

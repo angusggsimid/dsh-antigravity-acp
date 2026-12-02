@@ -96,7 +96,9 @@ async function handlePrompt(id, params) {
   // until a NEW session is opened, so recovery is testable without killing anything.
   promptSeq += 1
   if (LOST_AT.has(promptSeq) || lostIds.has(params?.sessionId)) {
-    const lost = new Error(`Session not found: ${params?.sessionId}`)
+    // agy's wording changed across releases (1.5.15: -32002; 1.5.20 mentions
+    // "trajectory not found"); MOCK_LOST_MESSAGE exercises the matcher.
+    const lost = new Error(process.env.MOCK_LOST_MESSAGE ?? `Session not found: ${params?.sessionId}`)
     lost.code = -32002
     lostIds.add(params?.sessionId)
     const state = loadState()
@@ -110,6 +112,13 @@ async function handlePrompt(id, params) {
   const images = prompt.filter((b) => b?.type === 'image')
   log(`prompt session=${sessionId} blocks=${prompt.length} images=${images.length} age=${Date.now() - started}ms`)
   log(`prompt-text session=${sessionId}: ${text.replace(/\n/g, ' | ').slice(0, 700)}`)
+
+  // agy 1.5.21 sends live context occupancy before the answer. MOCK_USAGE_UPDATE
+  // drives the plugin's adoption of the reported window size.
+  if (process.env.MOCK_USAGE_UPDATE) {
+    const [used, size] = process.env.MOCK_USAGE_UPDATE.split(':').map(Number)
+    notify(sessionId, { sessionUpdate: 'usage_update', used, size })
+  }
 
   const config = scripts[sessionId] ?? {}
   config.__turns = (config.__turns ?? 0) + 1

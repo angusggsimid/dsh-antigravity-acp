@@ -51,7 +51,7 @@ async function runTurn(sessionId, text, budgetMs = 25_000, history = undefined) 
   const out = { text: '', failure: undefined, finish: undefined }
   try {
     const stream = adapter.stream({
-      provider: 'antigravity', model: 'gemini-3.8-flash',
+      provider: 'antigravity', model: 'gemini-4-hydrogen',
       messages: history ?? [userMessage(text)], tools: [], sessionId,
       reasoningEffort: 'medium', signal: undefined,
     })

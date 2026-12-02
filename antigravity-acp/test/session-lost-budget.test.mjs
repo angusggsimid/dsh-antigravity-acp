@@ -55,7 +55,7 @@ async function streamOnce(messages) {
   const out = { text: '', failure: undefined }
   try {
     for await (const chunk of adapter.stream({
-      provider: 'antigravity', model: 'gemini-3.8-flash',
+      provider: 'antigravity', model: 'gemini-4-hydrogen',
       messages, tools: [], sessionId: 'budget-chat', reasoningEffort: 'medium',
     })) {
       if (chunk.type === 'text-delta') out.text += chunk.text

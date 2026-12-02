@@ -53,7 +53,7 @@ async function turn(sessionId, messages, { signal, budgetMs = 25_000 } = {}) {
   const controller = new AbortController()
   try {
     const stream = adapter.stream({
-      provider: 'antigravity', model: 'gemini-3.8-flash',
+      provider: 'antigravity', model: 'gemini-4-hydrogen',
       messages, tools: [], sessionId, reasoningEffort: 'medium',
       signal: signal ?? controller.signal,
     })

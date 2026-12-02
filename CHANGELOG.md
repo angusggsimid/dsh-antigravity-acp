@@ -1,5 +1,22 @@
 # Changelog
 
+## 5.5.16
+
+- 跟随 agy 1.5.21：默认模型改为 `gemini-4-hydrogen`（"Gemini 4 Hydrogen"），`thought_level` 支持 `xhigh`，上下文窗口默认 1,048,576。
+- 采纳 ACP 的 `usage_update {used, size}`：把 agent 报告的窗口大小作为该路线的真实容量（`resolveModel` 返回它），不再写死 256k。
+- agy 1.5.8 起在 prompt 结果里回传 token usage（input/output/reasoning），旧的 `usageChunk` 映射自动生效——这轮实测拿到 1,440 输入 / 33 输出。
+- 会话恢复加固：`-32002` 与 "trajectory not found" 都视为会话丢失；store 记录 agent 版本，升级后不尝试 resume 旧版本会话（1.5.20 拒绝其它程序创建的会话）。
+
+## 5.5.15
+
+- 文件附件改为把存储路径交给模型（`[file 名称 -> 绝对路径]`），并修掉 replay 路径丢弃 file 块的问题；此前模型只能看到裸文件名，读不到内容。
+
+## 5.5.14
+
+- 会话被宿主丢掉时自愈：prompt 返回 "Session not found" 后清掉死会话并重建，而不是把 5 次重试全部打在同一具尸体上。
+- 关闭时冲刷会话 store；停止过程中启动的隧道子进程直接丢弃。
+- 远端 OAuth token 只在隔离目录里没有可用副本时才播种，避免覆盖 agy 已轮换的 token。
+
 ## 5.5.13
 
 - 包名从 `@local/dsh-antigravity-acp` 改为 `dsh-antigravity-acp`，并去掉 `private`。还没有发布到 npm。本机 desktop profile 的依赖名已跟着改。

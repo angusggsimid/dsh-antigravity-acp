@@ -38,6 +38,6 @@
 
 ## 没有做成的事
 
-- 不把 Claude / GPT-OSS 放进这个插件。只要 Gemini 3.8 Flash。
+- 不把 Claude / GPT-OSS 放进这个插件。只要 Gemini 4 Hydrogen。
 - 不把额度查询塞进某条 ACP 对话。那会污染会话，也不适合每 5 分钟查一次。
 - 不把每会话一个 tenant 的 MCP 改成全局一份配置。全局配置才能写 `timeoutSeconds: -1`，但会丢掉「这条工具调用属于哪个会话」。180 秒上限仍用 85 秒中继和 `dsh_await_result` 绕开。

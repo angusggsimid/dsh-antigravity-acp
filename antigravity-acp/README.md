@@ -1,6 +1,6 @@
 # dsh-antigravity-acp
 
-DeepSeek Harness 插件包。通过 SSH 上的官方 `agy acp` 运行 Gemini。默认模型是 Gemini 3.8 Flash，路线上的 `modelId` 可以改成那台机器的 `agy` 所接受的其他模型。工具在运行 DSH 的机器上执行。项目说明、安装方式和许可证在仓库根目录：
+DeepSeek Harness 插件包。通过 SSH 上的官方 `agy acp` 运行 Gemini。默认模型是 Gemini 4 Hydrogen，路线上的 `modelId` 可以改成那台机器的 `agy` 所接受的其他模型。工具在运行 DSH 的机器上执行。项目说明、安装方式和许可证在仓库根目录：
 
 - [../README.md](../README.md)
 - [../README.en.md](../README.en.md)
@@ -42,6 +42,15 @@ The model then opens it with the normal tools (unzip, python-docx, python-pptx, 
 Before 5.5.15 the file block degraded to a bare `[file name]`, and the replay path
 dropped it entirely — the model could not reach the content and answered that it
 could not read files. `test/file-attachment.test.mjs` locks both paths down.
+
+## Model and context (agy 1.5.21)
+
+The current agent build reports one model, `gemini-4-hydrogen` ("Gemini 4 Hydrogen"),
+plus `thought_level` values `low|medium|high|xhigh`, and streams
+`usage_update {used, size}` for live context occupancy (`size` is 1,048,576). The
+adapter adopts the reported size as the route's context window instead of the old
+256k default, and forwards the per-turn token usage the prompt result now carries.
+`test/context-window.test.mjs` covers both.
 
 Two opt-in scenarios cover the deliverable itself:
 

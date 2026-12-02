@@ -63,7 +63,7 @@ const assistant = (text, provider) => ({ role: 'assistant', content: [{ type: 't
 async function turn(sessionId, messages) {
   const out = { text: '' }
   const stream = adapter.stream({
-    provider: 'antigravity', model: 'gemini-3.8-flash',
+    provider: 'antigravity', model: 'gemini-4-hydrogen',
     messages, tools: [], sessionId, reasoningEffort: 'medium', signal: undefined,
   })
   for await (const chunk of stream) if (chunk.type === 'text-delta') out.text += chunk.text

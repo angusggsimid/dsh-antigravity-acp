@@ -213,7 +213,7 @@ async function streamOnce(messages, sessionId, budgetMs) {
   try {
     const stream = adapter.stream({
       provider: route.provider ?? 'antigravity',
-      model: route.modelId ?? 'gemini-3.8-flash',
+      model: route.modelId ?? 'gemini-4-hydrogen',
       messages, tools: TOOLS, sessionId, reasoningEffort: 'medium', signal: controller.signal,
     })
     for await (const chunk of stream) {
@@ -675,7 +675,7 @@ try {
     try {
       for await (const chunk of adapter.stream({
         provider: route.provider ?? 'antigravity',
-        model: route.modelId ?? 'gemini-3.8-flash',
+        model: route.modelId ?? 'gemini-4-hydrogen',
         messages: [m1], tools: TOOLS, sessionId: 'soak-abort',
         reasoningEffort: 'medium', signal: controller.signal,
       })) {
@@ -787,7 +787,7 @@ try {
     try {
       for await (const chunk of adapter.stream({
         provider: route.provider ?? 'antigravity',
-        model: route.modelId ?? 'gemini-3.8-flash',
+        model: route.modelId ?? 'gemini-4-hydrogen',
         messages: [prompt], tools: [], sessionId: 'soak-compact', purpose: 'compaction',
         reasoningEffort: 'low',
       })) {

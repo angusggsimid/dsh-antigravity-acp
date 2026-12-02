@@ -55,7 +55,7 @@ A route without a bridge can still chat. Its row in Settings says quota is unava
 
 ## What you should see
 
-- One Gemini 3.8 Flash entry per route. The selected entry decides which machine receives the chat.
+- One Gemini 4 Hydrogen entry per route. The selected entry decides which machine receives the chat.
 - One quota row per route in the Antigravity subscription section.
 - A composer badge for the selected route only.
 - Sessions, workers, and quota are not shared across routes. A memory cap applies only to that machine.

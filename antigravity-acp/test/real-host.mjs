@@ -47,7 +47,7 @@ async function runTurn({ sessionId, messages, tools = [], budgetMs = 150_000 }) 
   const timer = setTimeout(() => controller.abort(), budgetMs)
   try {
     const stream = adapter.stream({
-      provider: 'antigravity', model: 'gemini-3.8-flash',
+      provider: 'antigravity', model: 'gemini-4-hydrogen',
       messages, tools, sessionId, reasoningEffort: 'low', signal: controller.signal,
     })
     for await (const chunk of stream) {

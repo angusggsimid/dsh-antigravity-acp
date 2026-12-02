@@ -42,7 +42,7 @@ accept/
 - id: agent-default-model
   config:
     provider: antigravity
-    model: gemini-3.8-flash
+    model: gemini-4-hydrogen
     reasoningEffort: medium
 - insert:
     - id: accept-stub-services

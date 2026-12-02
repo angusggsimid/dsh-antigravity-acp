@@ -76,7 +76,7 @@ async function runTurn({ sessionId, messages, tools = [], system, purpose, signa
 
   const stream = adapter.stream({
     provider: 'antigravity',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-4-hydrogen',
     messages,
     tools,
     system,

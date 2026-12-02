@@ -37,7 +37,9 @@ const TOOL_RULES = [
   'Hard rule: never use any built-in Antigravity tool (terminal, shell, run command, read file, write file, manage_task, list_resources, read_resource).',
   'Every tool call must be one of the harness tools listed below, by its exact name. If no tool is needed, answer in plain text.',
 ].join(' ')
-const CONTEXT_WINDOW = Number(process.env.DSH_AGY_CONTEXT_WINDOW ?? 256_000)
+// agy 1.5.21 reports a 1,048,576-token context through `usage_update.size`;
+// older builds used a 256k window, so the env override stays available.
+const CONTEXT_WINDOW = Number(process.env.DSH_AGY_CONTEXT_WINDOW ?? 1_048_576)
 /** Automatic long-decode continuations when the agent stops on `max_tokens`. */
 const MAX_CONTINUATIONS = Number(process.env.DSH_AGY_CONTINUATIONS ?? 3)
 const CONTINUE_PROMPT = 'Continue exactly where your previous output stopped. Do not repeat any earlier text.'
@@ -117,7 +119,9 @@ const SESSION_REPAIRS = Number(process.env.DSH_AGY_SESSION_REPAIRS ?? 2)
  * and never re-handshakes — so every retry spends itself on a dead session. Treat
  * it like a front exit for this one conversation: drop the id, rebuild next time.
  */
-const SESSION_LOST = /session not found|unknown session|no such session/i
+// agy 1.5.20 rejects sessions created by other apps/builds; 1.5.15 reports a
+// missing id as JSON-RPC -32002 and the wording can be "trajectory not found".
+const SESSION_LOST = /session not found|unknown session|no such session|trajectory not found/i
 /**
  * A remote port is a shared name on someone else's machine. When an earlier DSH
  * process died without tearing its forward down, sshd can still be holding that
@@ -732,6 +736,17 @@ class Conversation {
 
   onUpdate(update) {
     this.lastUpdateAt = Date.now()
+    // agy reports live context occupancy as `usage_update {used, size}`. The size
+    // is authoritative for the agent build, so adopt it as the route's window
+    // instead of trusting the build-time default (256k used to be right; 1.5.21
+    // reports 1,048,576). resolveModel() then hands DSH the real capacity.
+    if (update?.sessionUpdate === 'usage_update') {
+      const size = Number(update.size)
+      if (Number.isFinite(size) && size > 0 && this.route !== undefined && this.route.contextWindow !== size) {
+        this.route.contextWindow = size
+        diag('context.size', { used: update.used, size })
+      }
+    }
     // Post-terminal straggler: the agent finished this turn but keeps dribbling.
     // Codex flips its mailbox to NextTurn here so the tail never extends an
     // answer. Drop it rather than letting the next turn adopt it.
@@ -1937,6 +1952,7 @@ class Runtime {
     }
     conversation = new Conversation(key)
     conversation.link = this.link
+    conversation.route = this.route
     conversation.opening = true
     this.conversations.set(key, conversation)
     this.tenants.set(conversation.tenant, conversation)
@@ -1996,6 +2012,15 @@ class Runtime {
     // agy reads the MCP declaration set once, when the session is created, and never
     // again. Resuming it replays the same transcript a new session needs, so start
     // clean instead of inheriting a set that no longer matches this harness.
+    // agy 1.5.20 hides sessions created by other apps and rejects them on resume
+    // with -32002, so a record written by a different agent build is not resumable.
+    const upgraded = saved?.sessionId !== undefined && saved.agentVersion !== undefined
+      && conversation.link?.agentVersion !== undefined && saved.agentVersion !== conversation.link.agentVersion
+    if (upgraded) {
+      log(this.ctx, `agent moved ${saved.agentVersion} -> ${conversation.link.agentVersion}; not resuming ${saved.sessionId}`)
+      diag('session.migrate', { from: saved.agentVersion, to: conversation.link.agentVersion })
+      this.store.delete(this.persistedKey(conversation.key))
+    }
     const staleTools = saved?.sessionId !== undefined && (saved.toolKey ?? '') !== toolKey
     if (staleTools) {
       log(this.ctx, `session ${saved.sessionId} was bound to a different tool set; re-handshaking`)
@@ -2048,7 +2073,7 @@ class Runtime {
     // Same reason as the resume path: tool-call ids belong to the session that
     // issued them, and a rebuilt session reuses them from the start.
     conversation.recent.clear()
-    this.store.set(this.persistedKey(conversation.key), { sessionId: created.sessionId, toolKey, baseline: [] })
+    this.store.set(this.persistedKey(conversation.key), { sessionId: created.sessionId, toolKey, baseline: [], agentVersion: conversation.link?.agentVersion ?? '' })
     log(this.ctx, `session ${created.sessionId} for ${conversation.key}`)
     diag('session.new', { key: conversation.key })
   }
@@ -2093,7 +2118,9 @@ class Runtime {
       await conversation.link.request('session/set_config_option', { sessionId: conversation.sessionId, configId: 'model', value: this.route.modelId })
       conversation.model = this.route.modelId
     }
-    const level = effort === 'low' || effort === 'high' ? effort : 'medium'
+    // agy 1.5.21 accepts low/medium/high/xhigh on `thought_level`; anything else
+    // (including an unknown future level) falls back to medium instead of failing.
+    const level = ['low', 'medium', 'high', 'xhigh'].includes(effort) ? effort : 'medium'
     if (conversation.effort !== level) {
       await conversation.link.request('session/set_config_option', { sessionId: conversation.sessionId, configId: 'thought_level', value: level })
       conversation.effort = level
@@ -2244,7 +2271,7 @@ class Runtime {
       // `_meta`; only the per-turn tool inventory still needs to be in-band.
       prompt = [{ type: 'text', text: `Available tools: ${exposed.join(', ')}.` }, ...prompt]
       conversation.baseline = snapshotOf(messages)
-      this.store.set(this.persistedKey(conversation.key), { sessionId: conversation.sessionId, toolKey: conversation.toolKey, baseline: conversation.baseline })
+      this.store.set(this.persistedKey(conversation.key), { sessionId: conversation.sessionId, toolKey: conversation.toolKey, baseline: conversation.baseline, agentVersion: conversation.link?.agentVersion ?? '' })
       const generation = conversation.generation
       const epoch = conversation.epoch
       conversation.activeTurn = epoch
@@ -2272,7 +2299,7 @@ class Runtime {
           setTimeout(() => { try { promptAgain(prompt) } catch { /* turn moved on */ } }, 500)
           return
         }
-        if (SESSION_LOST.test(text)) this.#forgetSession(conversation, text)
+        if (error?.rpcCode === -32002 || SESSION_LOST.test(text)) this.#forgetSession(conversation, text)
         conversation.stopWatchdog()
         conversation.push({ kind: 'error', error, epoch })
         conversation.activeTurn = undefined
@@ -2298,7 +2325,7 @@ class Runtime {
       }, (error) => {
         if (conversation.epoch !== epoch || conversation.generation !== generation) return
         const text = error instanceof Error ? error.message : String(error)
-        if (SESSION_LOST.test(text)) this.#forgetSession(conversation, text)
+        if (error?.rpcCode === -32002 || SESSION_LOST.test(text)) this.#forgetSession(conversation, text)
         conversation.push({ kind: 'error', error, epoch })
         conversation.activeTurn = undefined
         conversation.retireTurnMessages()
@@ -2411,12 +2438,13 @@ function createAdapter(runtime) {
         name: route.modelName,
         description: `${route.providerName} via the official Antigravity ACP server`,
         inputModalities: ['text', 'image'],
-        context: { contextWindow: CONTEXT_WINDOW },
+        context: { contextWindow: route.contextWindow ?? CONTEXT_WINDOW },
         reasoning: {
           efforts: [
             { id: 'low', name: 'Low' },
             { id: 'medium', name: 'Medium' },
             { id: 'high', name: 'High' },
+            { id: 'xhigh', name: 'XHigh' },
           ],
           defaultEffort: 'medium',
         },

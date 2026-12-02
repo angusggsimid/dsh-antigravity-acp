@@ -48,7 +48,7 @@ const logText = () => { try { return readFileSync(MOCK_LOG, 'utf8') } catch { re
 async function turn(sessionId, messages, { tools = [] } = {}) {
   const out = { text: '', toolCalls: [], finish: undefined, failure: undefined }
   const stream = adapter.stream({
-    provider: 'antigravity', model: 'gemini-3.8-flash',
+    provider: 'antigravity', model: 'gemini-4-hydrogen',
     messages, tools, sessionId, reasoningEffort: 'medium',
   })
   for await (const chunk of stream) {

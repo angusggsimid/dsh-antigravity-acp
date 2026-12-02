@@ -14,7 +14,7 @@
 | 验证项 | 结果 |
 | --- | --- |
 | **SSH stdio 上跑 ACP** | `ssh 服务器 agy acp` + 换行分隔 JSON-RPC → `initialize` 返回 `protocolVersion: 1`，`agentInfo: Antigravity ACP Server 1.5.3` |
-| **建会话 + 模型目录** | `session/new` 返回 `sessionId` 与 `availableModels`，含 `gemini-3.8-flash-low/medium/high`；`configOptions` 有 `model`、`thought_level`(`low/medium/high`)、`mode` |
+| **建会话 + 模型目录** | `session/new` 返回 `sessionId` 与 `availableModels`，含 `gemini-4-hydrogen-low/medium/high`；`configOptions` 有 `model`、`thought_level`(`low/medium/high`)、`mode` |
 | **真实提问** | `session/prompt` 流式返回 `agent_message_chunk`，3.3 秒收到「通了」，`stopReason: end_turn` |
 | **真实用量** | `usage: {inputTokens: 6914, outputTokens: 136, thoughtTokens: 134, totalTokens: 7050}` —— 这是现在 HTTP 桥拿不到的精度 |
 | **工具回到 Mac 执行** | Mac 上起 MCP 服务 + `ssh -R` 反向隧道，会话里声明 `mcpServers: [{type:'http', url:'http://127.0.0.1:PORT/mcp'}]`；模型调 `echo_tool` → **Mac 收到调用** → 返回 `ECHO_FROM_MAC:hello` → 模型继续作答 |
