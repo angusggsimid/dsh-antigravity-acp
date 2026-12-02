@@ -68,6 +68,23 @@ ssh admin@47.81.36.190 'ls -t ~/.dsh-antigravity/agy/log/acp-front-*.log | head 
 机器只有 1.6G 内存时，可以用 `MEM_FREE_MB=300` 重装守卫（`sudo MEM_FREE_MB=300 bash server-guard.sh`）
 来降低误杀概率，swap 和 softdog 仍然兜底。
 
+### 重启应用后报 "20 tunnel attempts within 10 minutes; holding off"
+
+现象：重启 DSH 后的第一或第二个 Gemini 回合失败，报「20 tunnel attempts within 10 minutes」，
+而主机日志里守卫没有做任何动作。
+
+原因：被强杀（不是正常退出）的旧 DSH 进程会把隧道 ssh 留成孤儿。孤儿仍连着主机、仍占着远端转发
+端口（18991/18992），新进程的 `-R` 被 sshd 拒绝，插件反复换端口重试，直到 20 次预算耗尽。
+
+处理：5.5.17 起插件启动时会自动杀掉本路线的孤儿隧道 ssh 并释放端口。更早的版本可手动清：
+
+```sh
+sudo ss -tlnp | grep 18991     # 主机上找到占端口的 sshd 会话
+sudo kill <pid>
+```
+
+当前进程若仍停在 hold-off，重启一次 DSH 即可（预算按 10 分钟窗口计算，窗口过后也会自行恢复）。
+
 ### 额度桥返回 502 / token 变成 `{"token":null}`
 
 症状：`gemini_quota` 报 `bridge /v1/usage returned HTTP 502`，`/v1/account` 返回 `email:null, auth:null`。

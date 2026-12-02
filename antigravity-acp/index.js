@@ -16,7 +16,7 @@
  *     tenant used to 401 in-flight tool calls);
  *   - a bounded number of live ACP sessions, idle ones evicted LRU-first.
  */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -1352,6 +1352,29 @@ class Runtime {
   }
 
   /** Keep the original store keys for the first route so existing sessions resume. */
+  /**
+   * Kill tunnel ssh left behind by an earlier DSH process for this exact route.
+   * Only `-N … -R …` children carrying this route's key and host are touched; the
+   * ACP front/worker sessions and the quota tunnels do not match the pattern.
+   */
+  #reapOrphanTunnels() {
+    let listing = ''
+    try { listing = execFileSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' }) } catch { return }
+    for (const line of listing.split('\n')) {
+      const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+      if (match === null) continue
+      const pid = Number(match[1])
+      const command = match[2]
+      if (pid === process.pid) continue
+      if (!command.includes('ssh ') || !command.includes(this.route.sshKey) || !command.includes(this.route.sshHost)) continue
+      if (!/\s-N\b/.test(command) || !/\s-R\s/.test(command)) continue
+      try {
+        process.kill(pid, 'SIGTERM')
+        log(this.ctx, `${this.route.provider}: released orphan tunnel ssh ${pid}`)
+      } catch { /* already gone */ }
+    }
+  }
+
   persistedKey(key) {
     return this.route.id === 'primary' ? key : `${this.route.id}:${key}`
   }
@@ -1360,6 +1383,10 @@ class Runtime {
     try { this.attachments = this.ctx.get?.('attachments') } catch { this.attachments = undefined }
     // A dead tunnel must never brick the provider: the bridge still serves, turns
     // fail per session with a clear error, and the tunnel is retried in the backoff.
+    // A previous DSH process that was killed (not shut down) can leave its tunnel
+    // ssh running: the child survives as an orphan and keeps holding this route's
+    // remote port, so every new forward is refused. Kill those before spawning.
+    this.#reapOrphanTunnels()
     this.ready = this.#bootstrap().catch((error) => {
       log(this.ctx, `${this.route.provider} bootstrap incomplete: ${error instanceof Error ? error.message : error}`)
       this.#scheduleTunnelRestart()
@@ -1641,7 +1668,13 @@ class Runtime {
         // A spent budget or a refused session is not a port problem: stop asking.
         if (error?.budget === true || error?.transport === true) throw error
         // sshd refused the bind: that port is taken, and another one may be free.
-        if (REMOTE_PORT_TAKEN.test(this.tunnelStderr)) continue
+        // Do not charge this to the spawn budget: a stale forward left by a killed
+        // DSH process is environmental, and three rotations used to spend the whole
+        // 20-spawn budget and brick the route until a restart.
+        if (REMOTE_PORT_TAKEN.test(this.tunnelStderr)) {
+          this.spawns.pop()
+          continue
+        }
         throw error
       }
       try {

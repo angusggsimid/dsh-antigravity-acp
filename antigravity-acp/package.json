@@ -1,6 +1,6 @@
 {
   "name": "dsh-antigravity-acp",
-  "version": "5.5.16",
+  "version": "5.5.17",
   "license": "MIT",
   "type": "module",
   "description": "Gemini through the official Antigravity ACP server over SSH. Any model id that agy accepts; Gemini 3.8 Flash is the default. Tools run locally. Shows the subscription quota.",
