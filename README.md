@@ -54,7 +54,6 @@ DeepSeek Harness 插件。用官方 Antigravity CLI（`agy acp`）把 Gemini 接
 - 一台能运行官方 `agy` 的机器，以及从本机到它的 SSH。
 - 远端的 `agy` 已经登录 Google AI Pro / Antigravity。
 - 只有在要显示额度时，才需要那条本地 HTTP 桥，以及 DSH 凭据库里对应的钥匙。
-- 建议在那台机器上跑一次 [`scripts/server-guard.sh`](scripts/server-guard.sh)：加 swap、限制日志，并每分钟自动处理一次（回收无主 worker、内存不足时结束最大的 worker、sshd 不应答时重启它）。理由和做法见 [docs/ops/server.md](docs/ops/server.md)。没装也能用，但那台机器内存见底时会连同 SSH 一起卡死。
 
 ## 安装
 
@@ -107,7 +106,6 @@ npm test
 | [docs/configuration.md](docs/configuration.md) | 本机配置和环境变量 |
 | [docs/decisions.md](docs/decisions.md) | 已经定下来的取舍 |
 | [docs/publishing.md](docs/publishing.md) | 公开仓库时守住的边界 |
-| [docs/ops/server.md](docs/ops/server.md) | 远端机器上要装的东西，以及本机额度隧道的看护 |
 | [docs/history/migration-plan.md](docs/history/migration-plan.md) | 最初的改造计划，其中一部分已被后来的决定取代 |
 
 ## 许可证

@@ -69,8 +69,8 @@ so a new plugin process resumes the same ACP session (no replay) when the histor
 matches, and rebuilds with a replay when it does not. Both paths were checked against a
 real host by starting a second plugin process on the same session store.
 
-The guard-regression drill uses the same harness: install the OLD `server-guard.sh` on an
-idle host, then run with `SOAK_ROUTE=1 SOAK_EXPECT_GUARD_KILLS=1` (and `SOAK_CHAOS=0`).
+The guard-regression drill used the same harness against a host running the older
+guard: run with `SOAK_ROUTE=1 SOAK_EXPECT_GUARD_KILLS=1` (and `SOAK_CHAOS=0`).
 The point is that the host is *supposed* to kill workers here; the request must still
 complete because the plugin rebuilds. Restore the current guard afterwards.
 

@@ -1,9 +1,9 @@
 {
   "name": "dsh-antigravity-acp",
-  "version": "5.5.13",
+  "version": "5.5.18",
   "license": "MIT",
   "type": "module",
-  "description": "Gemini through the official Antigravity ACP server over SSH. Any model id that agy accepts; Gemini 3.8 Flash is the default. Tools run locally. Shows the subscription quota.",
+  "description": "Gemini through the official Antigravity ACP server over SSH (agy acp). Any model id that agy accepts; Gemini 4 Hydrogen is the default. Tools run locally. Shows the subscription quota.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/angusggsimid/dsh-antigravity-acp.git"
